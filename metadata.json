@@ -1,0 +1,6 @@
+{
+  "name": "WORGCART",
+  "description": "Official WORGCART mobile store powered by WooCommerce. Shop ethnic wear, watches, bags, jackets, footwear and accessories.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
