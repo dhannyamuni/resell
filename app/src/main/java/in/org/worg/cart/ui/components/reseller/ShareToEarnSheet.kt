@@ -2,10 +2,16 @@ package `in`.org.worg.cart.ui.components.reseller
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
@@ -13,10 +19,14 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Share
@@ -28,40 +38,52 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import `in`.org.worg.cart.data.model.WooProduct
 import `in`.org.worg.cart.ui.components.shared.WorgRadius
-import `in`.org.worg.cart.ui.theme.WooPurple
+import `in`.org.worg.cart.ui.theme.WooSharePurple
 import `in`.org.worg.cart.ui.theme.WooSuccessGreen
 import `in`.org.worg.cart.util.ResellerMediaHelper
 import `in`.org.worg.cart.util.formatInr
 import kotlinx.coroutines.launch
 
 /**
- * Clean "Share to Earn" modal bottom sheet for approved resellers.
- * Collects ALL unique product images (featured + gallery + variations), normalizes them to JPEG
- * via OkHttp + FileProvider, auto-copies a clean white-label caption, and supports WhatsApp,
- * WhatsApp Business, Android Share Sheet, Copy, and zero-permission Gallery saving.
+ * Full **Share Product** modal bottom sheet supporting both regular shoppers and approved resellers:
+ * - Horizontal multi-image selector across all unique images (featured + gallery + variation) with
+ *   per-image checkboxes, "Select All" toggle, and live selected count.
+ * - White-label toggle (default ON for approved resellers): "Hide supplier name & order link".
+ * - Editable caption preview (HTML stripped, omitting blank spec lines and wholesale prices).
+ * - Direct Share to WhatsApp, Share to Instagram, More Apps (Share All), Copy Caption Only, and
+ *   Save Selected Images (MediaStore -> Pictures/WORGCART/<safe_name>).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -71,61 +93,81 @@ fun ShareToEarnSheet(
     onDismiss: () -> Unit,
     onFeedback: (String) -> Unit = {},
     extraVariationImageUrls: List<String> = emptyList(),
+    isReseller: Boolean = true,
+    productUrl: String? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var hideBrandAndWholesale by remember { mutableStateOf(true) }
-    var includeSellingPrice by remember { mutableStateOf(customSellingPrice != null && customSellingPrice > 0.0) }
-    var isSharingImages by remember { mutableStateOf(false) }
-    var isSavingImages by remember { mutableStateOf(false) }
-    var progressDone by remember { mutableIntStateOf(0) }
-    var progressTotal by remember { mutableIntStateOf(0) }
-    var statusNote by remember { mutableStateOf<String?>(null) }
-
     val allImageUrls = remember(product, extraVariationImageUrls) {
         ResellerMediaHelper.collectAllProductImageUrls(product, extraVariationImageUrls)
     }
-    val totalImages = allImageUrls.size
-    val isBusy = isSharingImages || isSavingImages
+    val selectedMap = remember(product.id, allImageUrls) {
+        mutableStateMapOf<String, Boolean>().apply {
+            allImageUrls.forEach { put(it, true) }
+        }
+    }
+    val selectedUrls = allImageUrls.filter { selectedMap[it] == true }
+    val allSelected = allImageUrls.isNotEmpty() && selectedUrls.size == allImageUrls.size
 
-    val effectivePrice = if (includeSellingPrice) customSellingPrice else null
-    val previewCaption = remember(product, effectivePrice, hideBrandAndWholesale) {
-        ResellerMediaHelper.generateCustomerShareCaption(
+    var hideBrandAndWholesale by remember(product.id, isReseller) { mutableStateOf(isReseller) }
+    var captionManuallyEdited by remember(product.id) { mutableStateOf(false) }
+    val generatedCaption = remember(product, customSellingPrice, hideBrandAndWholesale, isReseller, productUrl) {
+        ResellerMediaHelper.generateProductShareCaption(
             product = product,
-            customSellingPrice = effectivePrice,
-            hideBrandAndWholesale = hideBrandAndWholesale
+            customSellingPrice = customSellingPrice,
+            hideBrandAndWholesale = hideBrandAndWholesale,
+            isReseller = isReseller,
+            productUrl = productUrl
         )
     }
+    var editableCaption by remember(product.id) { mutableStateOf(generatedCaption) }
+    LaunchedEffect(generatedCaption) {
+        if (!captionManuallyEdited) {
+            editableCaption = generatedCaption
+        }
+    }
 
-    fun triggerShareAll(target: ResellerMediaHelper.ShareTarget) {
+    var isSharingImages by remember { mutableStateOf(false) }
+    var isSavingImages by remember { mutableStateOf(false) }
+    var activeTarget by remember { mutableStateOf<ResellerMediaHelper.ShareTarget?>(null) }
+    var progressDone by remember { mutableIntStateOf(0) }
+    var progressTotal by remember { mutableIntStateOf(0) }
+    var statusNote by remember { mutableStateOf<String?>(null) }
+    val isBusy = isSharingImages || isSavingImages
+
+    val selectedCountLabel = if (selectedUrls.size == 1) "1 image selected" else "${selectedUrls.size} images selected"
+
+    fun triggerShare(target: ResellerMediaHelper.ShareTarget) {
         if (isBusy) return
         statusNote = null
+        activeTarget = target
         progressDone = 0
-        progressTotal = totalImages
+        progressTotal = selectedUrls.size
         isSharingImages = true
         scope.launch {
-            val result = ResellerMediaHelper.shareAllProductImages(
+            val result = ResellerMediaHelper.shareSelectedProductImages(
                 context = context,
-                product = product,
-                customSellingPrice = effectivePrice,
-                hideBrandAndWholesale = hideBrandAndWholesale,
+                selectedUrls = selectedUrls,
+                caption = editableCaption.trim(),
+                productTitle = product.cleanName,
+                productSku = product.sku,
                 target = target,
-                extraVariationImageUrls = extraVariationImageUrls,
                 onProgress = { done, total ->
                     progressDone = done
                     progressTotal = total
                 }
             )
             isSharingImages = false
-            val msg = result.note ?: if (result.sharedCount > 0) {
-                "Shared ${result.sharedCount} image(s) — description copied!"
-            } else {
-                "Description copied & ready to share"
-            }
+            activeTarget = null
             statusNote = result.note
+            val msg = result.note ?: if (result.sharedCount > 0) {
+                "Shared ${result.sharedCount} image(s) — caption copied!"
+            } else {
+                "Caption copied & ready to share"
+            }
             onFeedback(msg)
         }
     }
@@ -149,6 +191,7 @@ fun ShareToEarnSheet(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -156,20 +199,20 @@ fun ShareToEarnSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Share to Earn",
+                        text = "Share Product",
                         fontSize = 20.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "${product.cleanName} • $totalImages unique photo(s)",
+                        text = product.cleanName,
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (customSellingPrice != null && customSellingPrice > (product.resellerPrice ?: product.price)) {
+                if (isReseller && customSellingPrice != null && customSellingPrice > (product.resellerPrice ?: product.price)) {
                     val margin = ResellerMediaHelper.calculateResellerMargin(
                         product.resellerPrice ?: product.price,
                         customSellingPrice
@@ -189,84 +232,186 @@ fun ShareToEarnSheet(
                 }
             }
 
-            // White-label privacy toggle (ON by default)
-            Surface(
-                shape = RoundedCornerShape(WorgRadius.md),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            // 1. Horizontal Image Selector (All unique images)
+            if (allImageUrls.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text(
-                                text = "Hide my wholesale price / brand name",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "Auto-copies clean white-label caption when sharing",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = hideBrandAndWholesale,
-                            onCheckedChange = { hideBrandAndWholesale = it },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = WooPurple),
-                            modifier = Modifier.testTag("share_hide_brand_switch")
+                        Text(
+                            text = selectedCountLabel,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.testTag("share_selected_count_label")
                         )
-                    }
-
-                    if (customSellingPrice != null && customSellingPrice > 0.0) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                        TextButton(
+                            onClick = {
+                                val next = !allSelected
+                                allImageUrls.forEach { selectedMap[it] = next }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("share_select_all_toggle")
                         ) {
                             Text(
-                                text = "Include my price (${formatInr(customSellingPrice)})",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.weight(1f)
+                                text = if (allSelected) "Deselect All" else "Select All",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = WooSharePurple
                             )
-                            Switch(
-                                checked = includeSellingPrice,
-                                onCheckedChange = { includeSellingPrice = it },
-                                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = WooSuccessGreen),
-                                modifier = Modifier.testTag("share_include_price_switch")
-                            )
+                        }
+                    }
+
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("share_image_selector_row")
+                    ) {
+                        itemsIndexed(allImageUrls) { index, url ->
+                            val isSelected = selectedMap[url] == true
+                            Box(
+                                modifier = Modifier
+                                    .size(72.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .border(
+                                        width = if (isSelected) 2.5.dp else 1.dp,
+                                        color = if (isSelected) WooSharePurple else MaterialTheme.colorScheme.outlineVariant,
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable(enabled = !isBusy) {
+                                        selectedMap[url] = !isSelected
+                                    }
+                                    .testTag("share_image_thumb_$index")
+                            ) {
+                                AsyncImage(
+                                    model = url,
+                                    contentDescription = "Product image ${index + 1}",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(4.dp)
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isSelected) WooSharePurple else Color.Black.copy(alpha = 0.45f))
+                                        .border(1.5.dp, Color.White, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = "Selected",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            // Live caption preview
+            // 2. White-label Toggle
             Surface(
                 shape = RoundedCornerShape(WorgRadius.md),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                color = MaterialTheme.colorScheme.surface,
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = previewCaption,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 7,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(12.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "Hide supplier name & order link",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (hideBrandAndWholesale) {
+                                "Clean white-label caption (no wholesale cost or WORGCART link)"
+                            } else {
+                                "Includes product order link"
+                            },
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = hideBrandAndWholesale,
+                        onCheckedChange = {
+                            hideBrandAndWholesale = it
+                            captionManuallyEdited = false
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = WooSharePurple
+                        ),
+                        modifier = Modifier.testTag("share_hide_brand_switch")
+                    )
+                }
+            }
+
+            // 3. Editable Caption Preview
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Caption Preview (Editable)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (captionManuallyEdited) {
+                        TextButton(
+                            onClick = {
+                                captionManuallyEdited = false
+                                editableCaption = generatedCaption
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Text("Reset", fontSize = 11.sp, color = WooSharePurple, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = editableCaption,
+                    onValueChange = {
+                        editableCaption = it
+                        captionManuallyEdited = true
+                    },
+                    minLines = 5,
+                    maxLines = 8,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = WooSharePurple,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("share_caption_input")
                 )
             }
 
-            // Subtle partial-failure / status note
+            // Inline status / partial failure note
             if (!statusNote.isNullOrBlank()) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("share_status_note")
@@ -281,34 +426,59 @@ fun ShareToEarnSheet(
                 }
             }
 
-            // Primary: Share ALL images on WhatsApp (auto-copies clean caption)
+            // Progress banner when downloading/preparing images
+            if (isBusy) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = WooSharePurple.copy(alpha = 0.1f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = WooSharePurple,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        val label = when {
+                            isSavingImages && progressTotal > 0 -> "Saving $progressDone/$progressTotal images..."
+                            isSavingImages -> "Saving images..."
+                            progressTotal > 0 -> "Preparing $progressDone/$progressTotal images..."
+                            else -> "Preparing caption..."
+                        }
+                        Text(
+                            text = label,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = WooSharePurple
+                        )
+                    }
+                }
+            }
+
+            // 4. Primary Action Buttons (Purple #7C3AED rounded styling)
             Button(
                 enabled = !isBusy,
-                onClick = { triggerShareAll(ResellerMediaHelper.ShareTarget.WHATSAPP) },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A)),
+                onClick = { triggerShare(ResellerMediaHelper.ShareTarget.WHATSAPP) },
+                colors = ButtonDefaults.buttonColors(containerColor = WooSharePurple),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
                     .testTag("share_option_whatsapp")
             ) {
-                if (isSharingImages) {
-                    CircularProgressIndicator(
-                        color = Color.White,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(18.dp)
-                    )
+                if (isSharingImages && activeTarget == ResellerMediaHelper.ShareTarget.WHATSAPP) {
+                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (progressTotal > 0) "Preparing images ($progressDone/$progressTotal)..." else "Preparing caption...",
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
+                    Text("Preparing $progressDone/$progressTotal images...", fontWeight = FontWeight.Bold, maxLines = 1)
                 } else {
                     Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (totalImages > 1) "Share All $totalImages Photos (WhatsApp)" else "Share on WhatsApp",
+                        text = "Share to WhatsApp",
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -316,33 +486,37 @@ fun ShareToEarnSheet(
                 }
             }
 
-            // Secondary row: WhatsApp Business + More Apps (Instagram / Android Share Sheet)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedButton(
+                Button(
                     enabled = !isBusy,
-                    onClick = { triggerShareAll(ResellerMediaHelper.ShareTarget.WHATSAPP_BUSINESS) },
-                    border = BorderStroke(1.dp, Color(0xFF16A34A)),
+                    onClick = { triggerShare(ResellerMediaHelper.ShareTarget.INSTAGRAM) },
+                    colors = ButtonDefaults.buttonColors(containerColor = WooSharePurple.copy(alpha = 0.9f)),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
-                        .testTag("share_option_whatsapp_business")
+                        .testTag("share_option_instagram")
                 ) {
-                    Text(
-                        text = "WA Business",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF16A34A),
-                        maxLines = 1
-                    )
+                    if (isSharingImages && activeTarget == ResellerMediaHelper.ShareTarget.INSTAGRAM) {
+                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                    } else {
+                        Text(
+                            text = "Share to Instagram",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
+
                 OutlinedButton(
                     enabled = !isBusy,
-                    onClick = { triggerShareAll(ResellerMediaHelper.ShareTarget.CHOOSER) },
-                    border = BorderStroke(1.dp, WooPurple),
+                    onClick = { triggerShare(ResellerMediaHelper.ShareTarget.CHOOSER) },
+                    border = BorderStroke(1.dp, WooSharePurple),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1f)
@@ -353,79 +527,85 @@ fun ShareToEarnSheet(
                         text = "More Apps",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = WooPurple,
+                        color = WooSharePurple,
                         maxLines = 1
                     )
                 }
             }
 
-            // Copy Description & Specs
-            OutlinedButton(
-                enabled = !isBusy,
-                onClick = {
-                    ResellerMediaHelper.copyToClipboard(
-                        context = context,
-                        text = previewCaption,
-                        toastMessage = "Description & specs copied!"
-                    )
-                    onFeedback("Description & specs copied to clipboard")
-                },
-                border = BorderStroke(1.dp, WooPurple.copy(alpha = 0.7f)),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("share_option_copy")
+            // 5. Secondary Row: Copy Caption Only + Save Selected Images
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Default.ContentCopy, contentDescription = null, tint = WooPurple, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Copy Description & Specs", fontWeight = FontWeight.Bold, color = WooPurple)
-            }
-
-            // Save ALL Gallery Images to Photos
-            OutlinedButton(
-                enabled = !isBusy && totalImages > 0,
-                onClick = {
-                    statusNote = null
-                    progressDone = 0
-                    progressTotal = totalImages
-                    isSavingImages = true
-                    scope.launch {
-                        val saved = ResellerMediaHelper.saveImagesToGallery(
+                OutlinedButton(
+                    enabled = !isBusy,
+                    onClick = {
+                        ResellerMediaHelper.copyToClipboard(
                             context = context,
-                            product = product,
-                            extraVariationImageUrls = extraVariationImageUrls,
-                            onProgress = { done, total ->
-                                progressDone = done
-                                progressTotal = total
-                            }
+                            text = editableCaption.trim(),
+                            toastMessage = "Caption copied to clipboard!"
                         )
-                        isSavingImages = false
-                        val note = ResellerMediaHelper.buildPartialShareNote(saved, totalImages)
-                        val msg = note ?: "Saved all $saved photo(s) to Photos / Gallery"
-                        statusNote = note
-                        onFeedback(msg)
-                        if (saved > 0 && note == null) {
-                            onDismiss()
-                        }
-                    }
-                },
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("share_option_save_gallery")
-            ) {
-                if (isSavingImages) {
-                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Saving to Photos ($progressDone/$progressTotal)...", maxLines = 1)
-                } else {
-                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
+                        onFeedback("Caption copied to clipboard")
+                    },
+                    border = BorderStroke(1.dp, WooSharePurple.copy(alpha = 0.7f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("share_option_copy")
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, tint = WooSharePurple, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Save All $totalImages Photo(s) to Gallery",
-                        fontWeight = FontWeight.SemiBold,
+                        text = "Copy Caption",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = WooSharePurple,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                OutlinedButton(
+                    enabled = !isBusy && selectedUrls.isNotEmpty(),
+                    onClick = {
+                        statusNote = null
+                        progressDone = 0
+                        progressTotal = selectedUrls.size
+                        isSavingImages = true
+                        scope.launch {
+                            val saved = ResellerMediaHelper.saveImagesToGallery(
+                                context = context,
+                                product = product,
+                                selectedUrls = selectedUrls,
+                                onProgress = { done, total ->
+                                    progressDone = done
+                                    progressTotal = total
+                                }
+                            )
+                            isSavingImages = false
+                            val note = ResellerMediaHelper.buildPartialShareNote(saved, selectedUrls.size)
+                            val msg = note ?: "Saved $saved image(s) to Pictures/WORGCART"
+                            statusNote = note
+                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                            onFeedback(msg)
+                        }
+                    },
+                    border = BorderStroke(1.dp, WooSharePurple.copy(alpha = 0.7f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("share_option_save_gallery")
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = null, tint = WooSharePurple, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Save Images",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = WooSharePurple,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

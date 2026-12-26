@@ -81,7 +81,8 @@ object WorgCartBffMapper {
                 phone = dto.phone
             ),
             isConnected = true,
-            isResellerMode = primaryRole.equals("reseller", ignoreCase = true)
+            isResellerMode = true,
+            roles = dto.roles
         )
     }
 

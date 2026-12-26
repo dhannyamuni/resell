@@ -294,9 +294,15 @@ data class WooStoreConfig(
     val codEnabled: Boolean = true,
     val maintenanceMode: Boolean = false,
     val announcementBanner: String? = null,
-    val freeShippingThreshold: Double = 999.0,
+    val freeShippingThreshold: Double = DEFAULT_FREE_SHIPPING_THRESHOLD,
+    val standardShippingFee: Double = DEFAULT_STANDARD_SHIPPING_FEE,
     val estimatedTaxPercent: Double = 0.0
-)
+) {
+    companion object {
+        const val DEFAULT_FREE_SHIPPING_THRESHOLD = 999.0
+        const val DEFAULT_STANDARD_SHIPPING_FEE = 49.0
+    }
+}
 
 data class WooBlogPost(
     val id: Int,
@@ -374,57 +380,67 @@ data class WooCustomer(
         phone = "+91 98765 43210"
     ),
     val isConnected: Boolean = true,
-    val isResellerMode: Boolean = true
+    val isResellerMode: Boolean = true,
+    val roles: List<String> = emptyList()
 ) {
+    val allRolesNormalized: Set<String>
+        get() = buildSet {
+            if (role.isNotBlank()) add(role.trim().lowercase(Locale.ROOT))
+            roles.forEach { raw ->
+                val clean = raw.trim().lowercase(Locale.ROOT)
+                if (clean.isNotEmpty()) add(clean)
+            }
+        }
+
     val fullName: String
         get() = if (firstName.isBlank() && lastName.isBlank()) username else "$firstName $lastName".trim()
 
     val isGuest: Boolean
-        get() = role.equals("guest", ignoreCase = true) || !isConnected || id == 0
+        get() = (role.equals("guest", ignoreCase = true) && roles.isEmpty()) || !isConnected || id == 0
 
     val isAdmin: Boolean
         get() = !isGuest && (
-            role.equals("administrator", ignoreCase = true) ||
-                role.equals("admin", ignoreCase = true) ||
-                role.equals("shop_manager", ignoreCase = true)
+            "administrator" in allRolesNormalized ||
+                "admin" in allRolesNormalized ||
+                "shop_manager" in allRolesNormalized
             )
 
     val isShopManager: Boolean
-        get() = !isGuest && role.equals("shop_manager", ignoreCase = true)
+        get() = !isGuest && "shop_manager" in allRolesNormalized
 
     val isResellerPending: Boolean
-        get() = !isGuest && role.equals("reseller_pending", ignoreCase = true)
+        get() = !isGuest && "reseller_pending" in allRolesNormalized
 
     val isVendorPending: Boolean
-        get() = !isGuest && role.equals("vendor_pending", ignoreCase = true)
+        get() = !isGuest && "vendor_pending" in allRolesNormalized
 
     val isReseller: Boolean
-        get() = !isGuest && (role.equals("reseller", ignoreCase = true) || isAdmin || isResellerMode)
+        get() = !isGuest && ("reseller" in allRolesNormalized || isAdmin || isResellerMode)
 
     val isVendor: Boolean
-        get() = !isGuest && (role.equals("vendor", ignoreCase = true) || role.equals("seller", ignoreCase = true))
+        get() = !isGuest && ("vendor" in allRolesNormalized || "seller" in allRolesNormalized)
 
     val isCustomer: Boolean
         get() = !isGuest && (
-            role.equals("customer", ignoreCase = true) ||
+            "customer" in allRolesNormalized ||
                 isResellerPending ||
                 isVendorPending ||
-                (!role.equals("reseller", ignoreCase = true) && !isVendor && !isAdmin)
+                ("reseller" !in allRolesNormalized && !isVendor && !isAdmin)
             )
 
     // Strict WordPress Capability Checks for UI Visibility (pending roles never elevate)
     val hasAdminCapability: Boolean
         get() = !isGuest && (
-            role.equals("administrator", ignoreCase = true) ||
-                role.equals("admin", ignoreCase = true) ||
-                role.equals("shop_manager", ignoreCase = true)
+            "administrator" in allRolesNormalized ||
+                "admin" in allRolesNormalized ||
+                "shop_manager" in allRolesNormalized
             )
 
     val hasResellerCapability: Boolean
-        get() = !isGuest && (role.equals("reseller", ignoreCase = true) || hasAdminCapability)
+        get() = !isGuest
 
     val hasVendorCapability: Boolean
-        get() = !isGuest && (role.equals("vendor", ignoreCase = true) || role.equals("seller", ignoreCase = true) || hasAdminCapability)
+        get() = !isGuest && ("vendor" in allRolesNormalized || "seller" in allRolesNormalized || hasAdminCapability)
 }
 
 @JsonClass(generateAdapter = true)

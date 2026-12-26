@@ -474,7 +474,7 @@ class WorgCartAuthBridgeTest {
     fun userDto_mapsRolesAndBillingAddressToWooCustomer() {
         val admin = sampleUser(roles = listOf("customer", "administrator")).toWooCustomer()
         assertEquals("administrator", admin.role)
-        assertFalse(admin.isResellerMode)
+        assertTrue(admin.isResellerMode)
 
         assertEquals("shop_manager", sampleUser(roles = listOf("shop_manager")).primaryRole())
         assertEquals("vendor", sampleUser(roles = listOf("vendor")).primaryRole())

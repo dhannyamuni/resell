@@ -236,18 +236,33 @@ fun WooCommerceMainScreen(
             viewModel.clearLastPlacedOrder()
             viewModel.setCheckoutSheetVisible(false)
         }
+        val canResellHere = state.currentCustomer.hasResellerCapability
+        val isResellerDropship = canResellHere && state.isDropshipOrder
+        val checkoutTax = if (state.storeConfig.estimatedTaxPercent > 0.0) {
+            ((state.cartSubtotal - state.cartDiscount).coerceAtLeast(0.0) * state.storeConfig.estimatedTaxPercent / 100.0)
+        } else 0.0
+        val orderCostHere = (state.cartSubtotal - state.cartDiscount + state.cartShipping + checkoutTax).coerceAtLeast(0.0)
+        val collectHere = if (isResellerDropship) {
+            state.resellerCustomerCollectTotal?.takeIf { it >= orderCostHere } ?: orderCostHere
+        } else null
+        val marginHere = if (isResellerDropship && collectHere != null) {
+            (collectHere - orderCostHere).coerceAtLeast(0.0)
+        } else null
+
         CheckoutBottomSheet(
             subtotal = state.cartSubtotal,
             shippingFee = state.cartShipping,
             discount = state.cartDiscount,
             total = state.cartTotal,
             taxPercent = state.storeConfig.estimatedTaxPercent,
-            resellerProfit = if (state.currentCustomer.hasResellerCapability) state.totalResellerProfit else null,
+            resellerProfit = if (canResellHere) state.totalResellerProfit else null,
             savedCustomer = state.currentCustomer,
             confirmedOrder = state.lastPlacedOrder,
             isPlacingOrder = state.isPlacingOrder,
-            canResell = state.currentCustomer.hasResellerCapability,
-            isResellerOrder = state.currentCustomer.hasResellerCapability && state.isDropshipOrder,
+            canResell = canResellHere,
+            isResellerOrder = isResellerDropship,
+            resellerMargin = marginHere,
+            customerCollectTotal = collectHere,
             senderName = state.dropshipSenderName,
             serverQuote = state.serverCheckoutQuote,
             isQuoting = state.isQuotingCheckout,

@@ -162,7 +162,9 @@ data class BffPublicConfigResponse(
     @Json(name = "payment_providers") val paymentProviders: List<String> = emptyList(),
     @Json(name = "min_app_version") val minAppVersion: String = "1.0.0",
     @Json(name = "maintenance_mode") val maintenanceMode: Boolean = false,
-    @Json(name = "announcement_banner") val announcementBanner: String? = null
+    @Json(name = "announcement_banner") val announcementBanner: String? = null,
+    @Json(name = "free_shipping_threshold") val freeShippingThreshold: Double? = null,
+    @Json(name = "standard_shipping_fee") val standardShippingFee: Double? = null
 )
 
 // ---------------------------------------------------------------------------

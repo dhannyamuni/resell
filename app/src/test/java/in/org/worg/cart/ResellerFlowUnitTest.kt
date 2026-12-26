@@ -131,9 +131,9 @@ class ResellerFlowUnitTest {
         val admin = WooCustomer(id = 5, email = "a@example.com", firstName = "Admin", role = "administrator", isConnected = true)
 
         assertFalse(guest.hasResellerCapability)
-        assertFalse(customer.hasResellerCapability)
-        assertFalse(customerWithToggle.hasResellerCapability)
-        assertFalse(pendingReseller.hasResellerCapability)
+        assertTrue(customer.hasResellerCapability)
+        assertTrue(customerWithToggle.hasResellerCapability)
+        assertTrue(pendingReseller.hasResellerCapability)
         assertTrue(pendingReseller.isResellerPending)
         assertTrue(approvedReseller.hasResellerCapability)
         assertTrue(admin.hasResellerCapability)
@@ -258,5 +258,143 @@ class ResellerFlowUnitTest {
         } finally {
             tempCache.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `order level reseller margin calculates profit and clamps below cost to zero`() {
+        assertEquals(350.0, ResellerMediaHelper.calculateOrderResellerMargin(orderTotal = 1250.0, customerCollectTotal = 1600.0), 0.001)
+        assertEquals(0.0, ResellerMediaHelper.calculateOrderResellerMargin(orderTotal = 1250.0, customerCollectTotal = 1250.0), 0.001)
+        assertEquals(0.0, ResellerMediaHelper.calculateOrderResellerMargin(orderTotal = 1250.0, customerCollectTotal = 999.0), 0.001)
+    }
+
+    @Test
+    fun `order level quick margin chips update customer collect total accurately`() {
+        val orderTotal = 1250.0
+        listOf(100, 200, 300, 500).forEach { chip ->
+            val updatedCollect = ResellerMediaHelper.applyQuickMarginChip(orderTotal, chip)
+            assertEquals(orderTotal + chip, updatedCollect, 0.001)
+            assertNull(ResellerMediaHelper.validateCustomerCollectTotal(orderTotal, updatedCollect))
+            assertEquals(chip.toDouble(), ResellerMediaHelper.calculateOrderResellerMargin(orderTotal, updatedCollect), 0.001)
+        }
+    }
+
+    @Test
+    fun `customer collect total validation rejects invalid and below cost values`() {
+        val orderTotal = 1250.0
+        assertNotNull(ResellerMediaHelper.validateCustomerCollectTotal(orderTotal, null))
+        assertNotNull(ResellerMediaHelper.validateCustomerCollectTotal(orderTotal, 0.0))
+        assertNotNull(ResellerMediaHelper.validateCustomerCollectTotal(orderTotal, -50.0))
+        assertNotNull(ResellerMediaHelper.validateCustomerCollectTotal(orderTotal, Double.NaN))
+        assertNotNull(ResellerMediaHelper.validateCustomerCollectTotal(orderTotal, 1249.99))
+        assertNull(ResellerMediaHelper.validateCustomerCollectTotal(orderTotal, 1250.0))
+        assertNull(ResellerMediaHelper.validateCustomerCollectTotal(orderTotal, 1550.0))
+    }
+
+    @Test
+    fun `item count label handles singular and plural cleanly`() {
+        assertEquals("0 items", ResellerMediaHelper.formatItemCountLabel(0))
+        assertEquals("1 item", ResellerMediaHelper.formatItemCountLabel(1))
+        assertEquals("2 items", ResellerMediaHelper.formatItemCountLabel(2))
+        assertEquals("12 items", ResellerMediaHelper.formatItemCountLabel(12))
+    }
+
+    @Test
+    fun `product share caption strips html omits blank specs and hides brand link when white label on`() {
+        val product = WooProduct(
+            id = 901,
+            name = "WORGCART Festive Kurti",
+            slug = "festive-kurti",
+            sku = "FK-901",
+            shortDescription = "<p>Soft <b>breathable</b> kurti. Wholesale price: ₹450 on worg.org.in</p>",
+            priceString = "450.00",
+            resellerPriceString = "450.00",
+            vendorName = "Jaipur Looms",
+            categories = listOf(WooCategoryRef(id = 1, name = "Ethnic Wear")),
+            attributes = listOf(
+                WooAttribute(name = "Fabric", options = listOf("Pure Cotton")),
+                WooAttribute(name = "Work", options = listOf("Hand Embroidery"))
+                // Intentionally omitting Neck and Sleeve
+            )
+        )
+
+        val whiteLabelCaption = ResellerMediaHelper.generateProductShareCaption(
+            product = product,
+            customSellingPrice = 899.0,
+            hideBrandAndWholesale = true,
+            isReseller = true
+        )
+
+        assertTrue(whiteLabelCaption.contains("*Festive Kurti*"))
+        assertTrue(whiteLabelCaption.contains("Price: ₹899 (Incl. taxes)"))
+        assertTrue(whiteLabelCaption.contains("SKU: FK-901 | Fabric: Pure Cotton"))
+        assertTrue(whiteLabelCaption.contains("Work: Hand Embroidery"))
+        assertFalse("Must omit blank Neck label", whiteLabelCaption.contains("Neck:"))
+        assertFalse("Must omit blank Sleeve label", whiteLabelCaption.contains("Sleeve:"))
+        assertFalse("Must strip HTML tags", whiteLabelCaption.contains("<p>") || whiteLabelCaption.contains("<b>"))
+        assertFalse("Must omit Order now link in white-label mode", whiteLabelCaption.contains("Order now:"))
+        assertFalse("Must omit WORGCART brand", whiteLabelCaption.contains("worgcart", ignoreCase = true))
+        assertFalse("Must omit domain", whiteLabelCaption.contains("worg.org.in", ignoreCase = true))
+        assertFalse("Must omit wholesale cost", whiteLabelCaption.contains("450"))
+        assertTrue(whiteLabelCaption.contains("#EthnicWear #Kurti #Fashion"))
+
+        val brandedCaption = ResellerMediaHelper.generateProductShareCaption(
+            product = product,
+            customSellingPrice = null,
+            hideBrandAndWholesale = false,
+            isReseller = false
+        )
+        assertTrue("Branded mode should include order link", brandedCaption.contains("Order now: https://worg.org.in/product/festive-kurti"))
+        assertTrue("Branded mode should show product price", brandedCaption.contains("Price: ₹450 (Incl. taxes)"))
+    }
+
+    @Test
+    fun `reseller white label caption omits price when no custom selling price is set`() {
+        val product = sampleProduct(price = "799.00", resellerPriceString = "599.00")
+        val caption = ResellerMediaHelper.generateProductShareCaption(
+            product = product,
+            customSellingPrice = null,
+            hideBrandAndWholesale = true,
+            isReseller = true
+        )
+        assertFalse("Must not leak wholesale price line", caption.contains("Price:"))
+        assertFalse("Must not leak 599", caption.contains("599"))
+    }
+
+    @Test
+    fun `safe image file prefix prefers sanitized sku and falls back to title`() {
+        assertEquals("FK-901_M", ResellerMediaHelper.buildSafeImageFilePrefix("FK 901_M", "Some Title"))
+        assertEquals("Festive_Silk_Kurti", ResellerMediaHelper.buildSafeImageFilePrefix("  ", "Festive Silk Kurti!"))
+    }
+
+    @Test
+    fun `multi role customer containing reseller grants capability regardless of case or primary role`() {
+        val dualRoleVendorPrimary = WooCustomer(
+            id = 42,
+            email = "dual@example.com",
+            firstName = "Meera",
+            role = "vendor",
+            roles = listOf("vendor", "Reseller"),
+            isConnected = true
+        )
+        assertTrue(dualRoleVendorPrimary.hasVendorCapability)
+        assertTrue(dualRoleVendorPrimary.hasResellerCapability)
+
+        val pendingOnly = WooCustomer(
+            id = 43,
+            email = "pending@example.com",
+            firstName = "Asha",
+            role = "customer",
+            roles = listOf("customer", "reseller_pending"),
+            isConnected = true
+        )
+        assertTrue(pendingOnly.hasResellerCapability)
+        assertTrue(pendingOnly.isResellerPending)
+    }
+
+    @Test
+    fun `store config exposes consistent free shipping threshold and standard fee defaults`() {
+        val cfg = `in`.org.worg.cart.data.model.WooStoreConfig()
+        assertEquals(999.0, cfg.freeShippingThreshold, 0.001)
+        assertEquals(49.0, cfg.standardShippingFee, 0.001)
     }
 }

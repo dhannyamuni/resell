@@ -44,10 +44,12 @@ object ResellerMediaHelper {
 
     const val PKG_WHATSAPP = "com.whatsapp"
     const val PKG_WHATSAPP_BUSINESS = "com.whatsapp.w4b"
+    const val PKG_INSTAGRAM = "com.instagram.android"
 
     enum class ShareTarget {
         WHATSAPP,
         WHATSAPP_BUSINESS,
+        INSTAGRAM,
         CHOOSER
     }
 
@@ -108,6 +110,39 @@ object ResellerMediaHelper {
             else -> null
         }
     }
+
+    /**
+     * Computes order-level customer collect price from order total plus a quick margin chip.
+     */
+    fun applyQuickMarginChip(orderTotal: Double, chipAmount: Int): Double {
+        return (orderTotal + chipAmount).coerceAtLeast(orderTotal)
+    }
+
+    /**
+     * Computes net order-level reseller margin (profit) from order cost total and customer collect total.
+     */
+    fun calculateOrderResellerMargin(orderTotal: Double, customerCollectTotal: Double): Double {
+        return (customerCollectTotal - orderTotal).coerceAtLeast(0.0)
+    }
+
+    /**
+     * Validates the reseller's "Cash to Collect from Customer (₹)" input against the order cost total.
+     * Returns null when valid, or an inline error message when invalid.
+     */
+    fun validateCustomerCollectTotal(orderTotal: Double, customerCollectTotal: Double?): String? {
+        return when {
+            customerCollectTotal == null || customerCollectTotal.isNaN() || customerCollectTotal <= 0.0 ->
+                "Enter the cash amount to collect from customer"
+            customerCollectTotal < orderTotal - 0.001 ->
+                "Amount cannot be less than your order total (${formatInr(orderTotal)})"
+            else -> null
+        }
+    }
+
+    /**
+     * Singular/plural formatter for bag & price-detail counts ("1 item" vs "2 items").
+     */
+    fun formatItemCountLabel(count: Int): String = if (count == 1) "1 item" else "$count items"
 
     /**
      * Collects featured image, every gallery image, and every unique variation image URL
@@ -302,6 +337,7 @@ object ResellerMediaHelper {
         context: Context,
         imageUrls: List<String>,
         productTitle: String,
+        productSku: String? = null,
         onProgress: (completed: Int, total: Int) -> Unit = { _, _ -> }
     ): ShareImagesResult = withContext(Dispatchers.IO) {
         cleanupOldSharedImages(context.cacheDir)
@@ -321,8 +357,7 @@ object ResellerMediaHelper {
         }
 
         val shareDir = File(context.cacheDir, SHARED_IMAGES_DIR).apply { mkdirs() }
-        val cleanTitle = productTitle.take(20).replace(Regex("[^a-zA-Z0-9]"), "_").ifBlank { "product" }
-        val timestamp = System.currentTimeMillis()
+        val safeBase = buildSafeImageFilePrefix(productSku = productSku, productTitle = productTitle)
         val authority = "${context.packageName}.fileprovider"
         val semaphore = Semaphore(permits = 4)
         val completedCount = AtomicInteger(0)
@@ -334,7 +369,7 @@ object ResellerMediaHelper {
                         val bytes = downloadImageBytesWithRetry(url)
                         val bitmap = bytes?.let { decodeAndNormalizeBitmap(it) }
                         if (bitmap != null) {
-                            val file = File(shareDir, "IMG_${cleanTitle}_${index + 1}_$timestamp.jpg")
+                            val file = File(shareDir, "$safeBase-${index + 1}.jpg")
                             val ok = try {
                                 FileOutputStream(file).use { out ->
                                     bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
@@ -405,6 +440,7 @@ object ResellerMediaHelper {
             context = context,
             imageUrls = allUrls,
             productTitle = product.cleanName,
+            productSku = product.sku,
             onProgress = onProgress
         )
 
@@ -423,6 +459,60 @@ object ResellerMediaHelper {
         }
 
         return result
+    }
+
+    /**
+     * Shares only the user-selected image URLs with the user's (optionally edited) caption,
+     * copying the caption to Clipboard first and granting read URI permissions via both Intent flags
+     * and ClipData for Android 12+ compatibility.
+     */
+    suspend fun shareSelectedProductImages(
+        context: Context,
+        selectedUrls: List<String>,
+        caption: String,
+        productTitle: String,
+        productSku: String? = null,
+        target: ShareTarget = ShareTarget.WHATSAPP,
+        onProgress: (completed: Int, total: Int) -> Unit = { _, _ -> }
+    ): ShareImagesResult {
+        val clipboardToast = when (target) {
+            ShareTarget.WHATSAPP, ShareTarget.WHATSAPP_BUSINESS -> "Caption copied — paste in WhatsApp!"
+            ShareTarget.INSTAGRAM -> "Caption copied — paste in Instagram!"
+            ShareTarget.CHOOSER -> "Caption copied!"
+        }
+        withContext(Dispatchers.Main) {
+            copyToClipboard(context, caption, toastMessage = clipboardToast, showToast = true)
+        }
+
+        val result = downloadAndNormalizeImages(
+            context = context,
+            imageUrls = selectedUrls,
+            productTitle = productTitle,
+            productSku = productSku,
+            onProgress = onProgress
+        )
+
+        withContext(Dispatchers.Main) {
+            launchMultiImageShareIntent(context = context, caption = caption, uris = result.uris, target = target)
+            if (result.note != null) {
+                Toast.makeText(context, result.note, Toast.LENGTH_LONG).show()
+            }
+        }
+        return result
+    }
+
+    internal fun buildSafeImageFilePrefix(productSku: String?, productTitle: String): String {
+        val cleanedSku = productSku?.trim().orEmpty()
+            .replace(Regex("[^a-zA-Z0-9_-]"), "-")
+            .replace(Regex("-+"), "-")
+            .trim('-')
+            .take(24)
+        if (cleanedSku.isNotBlank()) return cleanedSku
+        return productTitle.trim()
+            .replace(Regex("[^a-zA-Z0-9]+"), "_")
+            .trim('_')
+            .take(20)
+            .ifBlank { "product" }
     }
 
     private fun launchMultiImageShareIntent(
@@ -459,6 +549,7 @@ object ResellerMediaHelper {
         val packageOrder = when (target) {
             ShareTarget.WHATSAPP -> listOf(PKG_WHATSAPP, PKG_WHATSAPP_BUSINESS)
             ShareTarget.WHATSAPP_BUSINESS -> listOf(PKG_WHATSAPP_BUSINESS, PKG_WHATSAPP)
+            ShareTarget.INSTAGRAM -> listOf(PKG_INSTAGRAM)
             ShareTarget.CHOOSER -> emptyList()
         }
 
@@ -518,10 +609,14 @@ object ResellerMediaHelper {
         context: Context,
         product: WooProduct,
         extraVariationImageUrls: List<String> = emptyList(),
+        selectedUrls: List<String>? = null,
         onProgress: (completed: Int, total: Int) -> Unit = { _, _ -> }
     ): Int = withContext(Dispatchers.IO) {
-        val allUrls = collectAllProductImageUrls(product, extraVariationImageUrls)
-        if (allUrls.isEmpty()) return@withContext 0
+        val targetUrls = (selectedUrls ?: collectAllProductImageUrls(product, extraVariationImageUrls))
+            .map { it.trim() }
+            .filter { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+            .distinct()
+        if (targetUrls.isEmpty()) return@withContext 0
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             return@withContext withContext(Dispatchers.Main) {
@@ -531,22 +626,24 @@ object ResellerMediaHelper {
 
         val normalized = downloadAndNormalizeImages(
             context = context,
-            imageUrls = allUrls,
+            imageUrls = targetUrls,
             productTitle = product.cleanName,
+            productSku = product.sku,
             onProgress = onProgress
         )
 
         val resolver = context.contentResolver
-        val cleanTitle = product.cleanName.take(20).replace(Regex("[^a-zA-Z0-9]"), "_").ifBlank { "product" }
+        val safeFolder = buildSafeImageFilePrefix(productSku = null, productTitle = product.cleanName)
+        val safePrefix = buildSafeImageFilePrefix(productSku = product.sku, productTitle = product.cleanName)
         var savedCount = 0
 
         normalized.files.forEachIndexed { index, file ->
             var insertedUri: Uri? = null
             try {
                 val values = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, "IMG_${cleanTitle}_${index + 1}_${System.currentTimeMillis()}.jpg")
+                    put(MediaStore.Images.Media.DISPLAY_NAME, "$safePrefix-${index + 1}-${System.currentTimeMillis()}.jpg")
                     put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/ResellerCatalog")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/WORGCART/$safeFolder")
                     put(MediaStore.Images.Media.IS_PENDING, 1)
                 }
                 insertedUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
@@ -712,6 +809,109 @@ $cleanDesc
             appendLine("✔️ Pan-India doorstep shipping")
             appendLine()
             append(footer)
+        }.trim()
+    }
+
+    /**
+     * Structured Share Product caption builder matching:
+     * *<Product Name>*
+     * Price: ₹<displayPrice> (Incl. taxes)
+     * SKU: <sku> | Fabric: <fabric>
+     * Work: <pattern/work> | Neck: <neckline> | Sleeve: <sleeve>
+     * <short description>
+     * COD Available • Express delivery (2–3 days) • 7-day easy returns
+     * Order now: <productUrl>   (omitted when hideBrandAndWholesale is ON)
+     * #<category> #EthnicWear #Kurti #Fashion
+     *
+     * Omits blank spec attributes cleanly (never renders empty labels like "Work: | Neck:").
+     */
+    fun generateProductShareCaption(
+        product: WooProduct,
+        customSellingPrice: Double? = null,
+        hideBrandAndWholesale: Boolean = true,
+        isReseller: Boolean = false,
+        productUrl: String? = null
+    ): String {
+        val wholesale = product.resellerPrice ?: product.price
+        val rawTitle = if (hideBrandAndWholesale) {
+            stripBrandAndWholesaleTokens(product.cleanName, product.vendorName, wholesale)
+        } else {
+            product.cleanName
+        }
+        val title = rawTitle.ifBlank { product.cleanName.trim() }
+
+        fun findAttr(vararg keywords: String): String {
+            return product.attributes.firstOrNull { attr ->
+                keywords.any { kw -> attr.name.contains(kw, ignoreCase = true) }
+            }?.options?.map { it.trim() }?.filter { it.isNotEmpty() }?.joinToString(", ").orEmpty()
+        }
+
+        val rawSku = product.sku.trim()
+        val sku = if (hideBrandAndWholesale) {
+            stripBrandAndWholesaleTokens(rawSku, product.vendorName, wholesale)
+        } else {
+            rawSku
+        }
+        val fabric = findAttr("fabric", "material")
+        val work = findAttr("work", "pattern", "embroidery", "print")
+        val neck = findAttr("neck", "neckline")
+        val sleeve = findAttr("sleeve")
+
+        val line1Parts = buildList {
+            if (sku.isNotBlank()) add("SKU: $sku")
+            if (fabric.isNotBlank()) add("Fabric: $fabric")
+        }
+        val line2Parts = buildList {
+            if (work.isNotBlank()) add("Work: $work")
+            if (neck.isNotBlank()) add("Neck: $neck")
+            if (sleeve.isNotBlank()) add("Sleeve: $sleeve")
+        }
+
+        val rawDesc = product.shortDescription.ifBlank { product.description }
+        var cleanDesc = stripHtmlClean(rawDesc).take(260)
+        if (hideBrandAndWholesale && cleanDesc.isNotBlank()) {
+            cleanDesc = stripBrandAndWholesaleTokens(cleanDesc, product.vendorName, wholesale)
+        }
+
+        val resolvedPrice: Double? = when {
+            customSellingPrice != null && customSellingPrice > 0.0 -> customSellingPrice
+            hideBrandAndWholesale && isReseller -> null // Never leak wholesale cost
+            product.price > 0.0 -> product.price
+            else -> null
+        }
+
+        val resolvedUrl = productUrl?.takeIf { it.isNotBlank() }
+            ?: product.slug.takeIf { it.isNotBlank() }?.let { "https://worg.org.in/product/$it" }
+
+        val categoryTag = product.categories.firstOrNull()?.cleanName
+            ?.replace(Regex("[^a-zA-Z0-9]"), "")
+            ?.takeIf { it.isNotBlank() }
+        val hashtags = buildList {
+            if (categoryTag != null) add("#$categoryTag")
+            add("#EthnicWear")
+            add("#Kurti")
+            add("#Fashion")
+        }.distinctBy { it.lowercase() }.joinToString(" ")
+
+        return buildString {
+            appendLine("*$title*")
+            if (resolvedPrice != null) {
+                appendLine("Price: ${formatInr(resolvedPrice)} (Incl. taxes)")
+            }
+            if (line1Parts.isNotEmpty()) {
+                appendLine(line1Parts.joinToString(" | "))
+            }
+            if (line2Parts.isNotEmpty()) {
+                appendLine(line2Parts.joinToString(" | "))
+            }
+            if (cleanDesc.isNotBlank()) {
+                appendLine(cleanDesc)
+            }
+            appendLine("COD Available • Express delivery (2–3 days) • 7-day easy returns")
+            if (!hideBrandAndWholesale && !resolvedUrl.isNullOrBlank()) {
+                appendLine("Order now: $resolvedUrl")
+            }
+            append(hashtags)
         }.trim()
     }
 

@@ -49,6 +49,22 @@ define( 'WORGCART_APPCHECK_ENFORCE', false ); // enable after App Check JWKS che
 - **Vendor:** `POST /vendors/apply`, `GET|PATCH /vendors/me/store`, `GET|POST /vendors/me/products`, `PATCH|DELETE /vendors/me/products/{id}`, `GET /vendors/me/orders`, `PATCH /vendors/me/orders/{id}/fulfillment`, `GET /vendors/me/payouts`
 - **Admin:** `GET /admin/dashboard`, `GET /admin/applications`, `POST /admin/applications/{id}/decision`, `GET /admin/refunds`, `POST /admin/refunds/{id}/decision`, `GET|PATCH /admin/store-settings`
 
+## Firebase & Package Alignment (`in.org.worg.cart`)
+
+- The Android `applicationId` and `namespace` are **`in.org.worg.cart`** (matching `firebase-applet-config.json` / `app/google-services.json` and `FileProvider` authority `${applicationId}.fileprovider`).
+- When downloading a real `app/google-services.json` from the Firebase Console:
+  - Register the Android app with the exact package name **`in.org.worg.cart`**.
+  - Add **both Debug and Release SHA-1 and SHA-256 signing certificate fingerprints** in Firebase Console so Google Sign-In (`CredentialManager` / `googleid`) and Firebase Auth work reliably.
+  - Ensure the **Web Client ID** (`oAuthClientId` in `firebase-applet-config.json`) matches the Firebase project's Google Sign-In provider.
+- Do **not** commit real secrets or private keystores. In GitHub Actions (`.github/workflows/android-ci.yml`), if `app/google-services.json` is not present in the repository, the workflow generates a temporary CI placeholder registered for `in.org.worg.cart` before running `./gradlew testDebugUnitTest assembleDebug`.
+
+## Backup & Security Hardening
+
+- Android Auto Backup (`res/xml/backup_rules.xml`) and Android 12+ Cloud Backup / Device Transfer (`res/xml/data_extraction_rules.xml`) explicitly exclude `worgcart_auth_encrypted_prefs.xml` (and legacy `worgcart_secure_session.xml` plus Tink keyset prefs) because Android Keystore keys do not transfer across devices.
+- `EncryptedWorgCartTokenStore` also includes safe reset recovery if a restored device has invalidated Keystore keys.
+- `HttpLoggingInterceptor` is centralized in `WorgCartAuthInterceptor.createSafeLoggingInterceptor()` and strictly gated to `BASIC` in debug builds and `NONE` in release builds (with `Authorization`, `X-Firebase-AppCheck`, and cookies redacted).
+- Release builds enable R8 (`isMinifyEnabled = true`, `isShrinkResources = true`) with keep rules in `app/proguard-rules.pro` for Moshi adapters, Retrofit interfaces, Room entities/DAOs, Firebase, AndroidX Credentials/GoogleID, and `WorgCartAuthBridge` DTOs.
+
 ## Environment Variables & Secrets
 
 Copy `.env.example` to `.env` for local builds (never commit `.env` or keystores):

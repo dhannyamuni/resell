@@ -91,6 +91,8 @@ fun CheckoutBottomSheet(
     isPlacingOrder: Boolean = false,
     canResell: Boolean = false,
     isResellerOrder: Boolean = false,
+    resellerMargin: Double? = null,
+    customerCollectTotal: Double? = null,
     senderName: String = "",
     serverQuote: ResellerCheckoutQuote? = null,
     isQuoting: Boolean = false,
@@ -148,9 +150,26 @@ fun CheckoutBottomSheet(
     val displayShipping = serverQuote?.shipping ?: shippingFee
     val displayDiscount = serverQuote?.discount ?: discount
     val displaySubtotal = serverQuote?.subtotal ?: subtotal
-    val displayMargin = if (isResellerOrder) (serverQuote?.resellerMargin ?: resellerProfit) else null
-    val displayResellerCost = serverQuote?.resellerCost ?: (displaySubtotal - (displayMargin ?: 0.0)).coerceAtLeast(0.0)
-    val grandTotal = serverQuote?.payableTotal ?: (total + estimatedTax)
+    val quote = serverQuote
+    val hasAuthoritativeServerQuote = quote?.isFromServer == true
+    val displayMargin = if (isResellerOrder) {
+        if (hasAuthoritativeServerQuote) {
+            quote.resellerMargin ?: resellerMargin ?: resellerProfit
+        } else {
+            resellerMargin ?: quote?.resellerMargin ?: resellerProfit
+        }
+    } else null
+    val displayItemCost = (displaySubtotal - displayDiscount).coerceAtLeast(0.0)
+    val displayResellerCost = if (hasAuthoritativeServerQuote) {
+        quote.resellerCost
+    } else {
+        (total + estimatedTax).coerceAtLeast(0.0)
+    }
+    val grandTotal = when {
+        hasAuthoritativeServerQuote -> quote.payableTotal
+        isResellerOrder && customerCollectTotal != null && customerCollectTotal >= displayResellerCost -> customerCollectTotal
+        else -> quote?.payableTotal ?: (total + estimatedTax)
+    }
     val busy = isPlacingOrder || (submittedLocally && confirmedOrder == null)
 
     LaunchedEffect(confirmedOrder) {
@@ -591,11 +610,15 @@ fun CheckoutBottomSheet(
                                             Spacer(modifier = Modifier.height(6.dp))
                                         }
                                         if (isResellerOrder) {
-                                            SummaryRow("Reseller Cost", formatInr(displayResellerCost))
+                                            SummaryRow("Item Cost", formatInr(displayItemCost))
+                                            if (displayDiscount > 0) {
+                                                SummaryRow("Discount", "-${formatInr(displayDiscount)}", valueColor = WooSuccessGreen, bold = true)
+                                            }
                                             SummaryRow("Shipping", if (displayShipping == 0.0) "FREE" else formatInr(displayShipping), valueColor = if (displayShipping == 0.0) WooSuccessGreen else null)
                                             if (estimatedTax > 0.0) {
                                                 SummaryRow("Tax", formatInr(estimatedTax))
                                             }
+                                            SummaryRow("Order Total (Your Cost)", formatInr(displayResellerCost), bold = true)
                                             if (displayMargin != null && displayMargin > 0) {
                                                 SummaryRow("Your Margin", "+${formatInr(displayMargin)}", valueColor = WooSuccessGreen, bold = true)
                                             }
@@ -855,23 +878,42 @@ private fun CheckoutConfirmationView(
             textAlign = TextAlign.Center
         )
         Spacer(modifier = Modifier.height(14.dp))
+        val isCodOrder = order.paymentMethodTitle.contains("COD", ignoreCase = true) ||
+            order.paymentMethodTitle.contains("Cash", ignoreCase = true)
+        val marginAmount = order.resellerMargin?.takeIf { it > 0.0 }
+        val amountLabel = when {
+            order.isResellerOrder && isCodOrder -> "To Collect (COD)"
+            order.isResellerOrder -> "Customer Payable"
+            isCodOrder -> "Amount Due (COD)"
+            else -> "Total Paid"
+        }
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
-                modifier = Modifier.padding(14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text("Order ID", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(order.number, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("Order ID", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(order.number, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(amountLabel, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(formatInr(order.total), fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, color = WooPurple)
+                    }
                 }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text("Total Paid", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(formatInr(order.total), fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, color = WooPurple)
+                if (order.isResellerOrder && marginAmount != null) {
+                    val yourCost = (order.total - marginAmount).coerceAtLeast(0.0)
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = DividerDefaults.color.copy(alpha = 0.4f))
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SummaryRow("Order Total (Your Cost)", formatInr(yourCost))
+                    SummaryRow("Your Profit (Margin)", "+${formatInr(marginAmount)}", valueColor = WooSuccessGreen, bold = true)
                 }
             }
         }

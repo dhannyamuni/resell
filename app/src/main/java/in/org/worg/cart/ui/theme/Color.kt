@@ -3,6 +3,7 @@ package `in`.org.worg.cart.ui.theme
 import androidx.compose.ui.graphics.Color
 
 val WooPurple = Color(0xFF7F54B3)
+val WooSharePurple = Color(0xFF7C3AED)
 val WooPurpleDark = Color(0xFF56357C)
 val WooPurpleLight = Color(0xFF9E71D9)
 val WooPurpleContainer = Color(0xFFF3EDFB)

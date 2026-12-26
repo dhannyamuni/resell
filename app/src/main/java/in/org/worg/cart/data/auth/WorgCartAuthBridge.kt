@@ -133,7 +133,8 @@ data class WorgCartUserDto(
             billing = billingAddr,
             shipping = billingAddr,
             isConnected = true,
-            isResellerMode = primary == "reseller"
+            isResellerMode = true,
+            roles = roles
         )
     }
 }
@@ -282,11 +283,31 @@ class EncryptedWorgCartTokenStore(context: Context) : WorgCartTokenStore {
     private val appContext = context.applicationContext
 
     private val prefs: SharedPreferences by lazy {
+        createOrRecoverEncryptedPrefs()
+    }
+
+    private fun createOrRecoverEncryptedPrefs(): SharedPreferences {
+        return try {
+            createEncryptedPrefs()
+        } catch (_: Exception) {
+            // If Android Keystore keys were invalidated (e.g. restored backup), reset the encrypted store cleanly.
+            runCatching {
+                appContext.deleteSharedPreferences(PREFS_NAME)
+                val keyStore = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                if (keyStore.containsAlias(MasterKey.DEFAULT_MASTER_KEY_ALIAS)) {
+                    keyStore.deleteEntry(MasterKey.DEFAULT_MASTER_KEY_ALIAS)
+                }
+            }
+            createEncryptedPrefs()
+        }
+    }
+
+    private fun createEncryptedPrefs(): SharedPreferences {
         val masterKey = MasterKey.Builder(appContext)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
             .build()
 
-        EncryptedSharedPreferences.create(
+        return EncryptedSharedPreferences.create(
             appContext,
             PREFS_NAME,
             masterKey,
@@ -345,7 +366,7 @@ class EncryptedWorgCartTokenStore(context: Context) : WorgCartTokenStore {
     }
 
     companion object {
-        private const val PREFS_NAME = "worgcart_auth_encrypted_prefs"
+        const val PREFS_NAME = "worgcart_auth_encrypted_prefs"
         private const val KEY_ACCESS_TOKEN = "access_token"
         private const val KEY_REFRESH_TOKEN = "refresh_token"
         private const val KEY_EXPIRES_AT = "expires_at_epoch_sec"

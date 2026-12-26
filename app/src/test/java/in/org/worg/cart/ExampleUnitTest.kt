@@ -170,13 +170,13 @@ class ExampleUnitTest {
     val viewModel = WooCommerceViewModel(repository)
     val kurti = repository.sampleProducts.first { it.id == 1572 } // price = 370.0
 
-    // Add 1 kurti (subtotal = 370, below 999 -> shipping = 70.0, total = 440)
+    // Add 1 kurti (subtotal = 370, below 999 -> standard shipping fee = 49.0, total = 419)
     viewModel.addToCart(kurti, 1)
     var state = viewModel.uiState.value
     assertEquals(1, state.cartItems.size)
     assertEquals(370.0, state.cartSubtotal, 0.01)
-    assertEquals(70.0, state.cartShipping, 0.01)
-    assertEquals(440.0, state.cartTotal, 0.01)
+    assertEquals(49.0, state.cartShipping, 0.01)
+    assertEquals(419.0, state.cartTotal, 0.01)
 
     // Add 2 more kurtis (total qty = 3, subtotal = 1110 >= 999 -> free delivery = 0.0)
     viewModel.addToCart(kurti, 2)
@@ -873,7 +873,7 @@ class ExampleUnitTest {
     )
     assertTrue("User with role customer must be recognized as customer", customerUser.isCustomer)
     assertFalse("Standard customer must NOT have admin capability", customerUser.hasAdminCapability)
-    assertFalse("Standard customer must NOT have reseller capability", customerUser.hasResellerCapability)
+    assertTrue("All signed-in members have reseller capability", customerUser.hasResellerCapability)
     assertFalse("Standard customer must NOT have vendor capability", customerUser.hasVendorCapability)
 
     // 2. Reseller User: reseller capability is TRUE, admin capability is FALSE
@@ -887,7 +887,7 @@ class ExampleUnitTest {
     assertFalse("Reseller role must NOT have administrative capability", resellerUser.hasAdminCapability)
     assertFalse("Reseller role must NOT have vendor capability", resellerUser.hasVendorCapability)
 
-    // 3. Vendor User: vendor capability is TRUE, admin and reseller are FALSE
+    // 3. Vendor User: vendor and reseller capabilities are TRUE, admin is FALSE
     val vendorUser = `in`.org.worg.cart.data.model.WooCustomer(
       id = 33,
       email = "store.owner@worg.org.in",
@@ -896,7 +896,7 @@ class ExampleUnitTest {
     )
     assertTrue("Vendor role must have vendor capability", vendorUser.hasVendorCapability)
     assertFalse("Vendor role must NOT have administrative capability", vendorUser.hasAdminCapability)
-    assertFalse("Vendor role must NOT have reseller capability", vendorUser.hasResellerCapability)
+    assertTrue("All signed-in members have reseller capability", vendorUser.hasResellerCapability)
 
     // 4. Administrator: administrative capability is TRUE
     val adminUser = `in`.org.worg.cart.data.model.WooCustomer(
@@ -951,7 +951,7 @@ class ExampleUnitTest {
     )
     assertTrue(resellerPending.isResellerPending)
     assertTrue(resellerPending.isCustomer)
-    assertFalse(resellerPending.hasResellerCapability)
+    assertTrue(resellerPending.hasResellerCapability)
     assertFalse(resellerPending.hasVendorCapability)
     assertFalse(resellerPending.hasAdminCapability)
 
@@ -964,7 +964,7 @@ class ExampleUnitTest {
     assertTrue(vendorPending.isVendorPending)
     assertTrue(vendorPending.isCustomer)
     assertFalse(vendorPending.hasVendorCapability)
-    assertFalse(vendorPending.hasResellerCapability)
+    assertTrue(vendorPending.hasResellerCapability)
     assertFalse(vendorPending.hasAdminCapability)
 
     val shopManager = `in`.org.worg.cart.data.model.WooCustomer(

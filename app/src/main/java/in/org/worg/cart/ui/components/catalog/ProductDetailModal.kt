@@ -100,6 +100,7 @@ import `in`.org.worg.cart.data.model.WooProduct
 import `in`.org.worg.cart.ui.components.reseller.ShareToEarnSheet
 import `in`.org.worg.cart.ui.theme.WooAccentOrange
 import `in`.org.worg.cart.ui.theme.WooPurple
+import `in`.org.worg.cart.ui.theme.WooSharePurple
 import `in`.org.worg.cart.ui.theme.WooStarYellow
 import `in`.org.worg.cart.ui.theme.WooSuccessGreen
 import `in`.org.worg.cart.util.formatInr
@@ -258,30 +259,22 @@ fun ProductDetailModal(
                             }
                         }
 
-                        // Share Button
+                        // Share Button (Opens full Share Product bottom sheet for all users)
                         Surface(
                             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
                             shape = CircleShape,
                             modifier = Modifier.size(48.dp)
                         ) {
                             IconButton(
-                                onClick = {
-                                    if (isReseller) {
-                                        showShareToEarnSheet = true
-                                    } else {
-                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(
-                                                Intent.EXTRA_TEXT,
-                                                "Check out ${product.cleanName} (${formatInr(product.price)}) on WORGCART: https://worg.org.in/product/${product.slug}"
-                                            )
-                                        }
-                                        context.startActivity(Intent.createChooser(shareIntent, "Share Product"))
-                                    }
-                                },
+                                onClick = { showShareToEarnSheet = true },
                                 modifier = Modifier.testTag("product_share_button")
                             ) {
-                                Icon(Icons.Default.Share, contentDescription = "Share", modifier = Modifier.size(18.dp))
+                                Icon(
+                                    imageVector = Icons.Default.Share,
+                                    contentDescription = "Share product",
+                                    tint = WooSharePurple,
+                                    modifier = Modifier.size(19.dp)
+                                )
                             }
                         }
 
@@ -674,7 +667,8 @@ fun ProductDetailModal(
             if (showShareToEarnSheet) {
                 ShareToEarnSheet(
                     product = product,
-                    customSellingPrice = if (marginValidationError == null) finalCustomerPrice else null,
+                    customSellingPrice = if (isReseller && marginValidationError == null) finalCustomerPrice else null,
+                    isReseller = isReseller,
                     onDismiss = { showShareToEarnSheet = false }
                 )
             }
@@ -960,6 +954,7 @@ fun ProductDetailModal(
                 product = product,
                 collapsible = true,
                 initiallyExpanded = false,
+                onShareClick = { showShareToEarnSheet = true },
                 modifier = Modifier.fillMaxWidth()
             )
 

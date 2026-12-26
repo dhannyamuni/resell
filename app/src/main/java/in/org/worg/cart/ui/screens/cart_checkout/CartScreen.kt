@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -43,6 +45,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DividerDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -69,6 +73,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -83,6 +88,7 @@ import `in`.org.worg.cart.ui.theme.WooPurple
 import `in`.org.worg.cart.ui.theme.WooSuccessGreen
 import `in`.org.worg.cart.ui.viewmodel.WooCommerceUiState
 import `in`.org.worg.cart.ui.viewmodel.WooCommerceViewModel
+import `in`.org.worg.cart.util.ResellerMediaHelper
 import `in`.org.worg.cart.util.formatInr
 import java.util.Locale
 
@@ -96,7 +102,29 @@ fun CartScreen(
     val canResell = state.currentCustomer.hasResellerCapability
     val taxPercent = state.storeConfig.estimatedTaxPercent
     val estimatedTax = if (taxPercent > 0.0) ((state.cartSubtotal - state.cartDiscount).coerceAtLeast(0.0) * taxPercent / 100.0) else 0.0
-    val payableTotal = state.cartTotal + estimatedTax
+    val orderCostTotal = (state.cartSubtotal - state.cartDiscount + state.cartShipping + estimatedTax).coerceAtLeast(0.0)
+    val itemCount = state.cartItems.sumOf { it.quantity }
+    val itemCountLabel = ResellerMediaHelper.formatItemCountLabel(itemCount)
+    val isResellingOrder = canResell && state.isDropshipOrder
+
+    var customerCollectInput by remember(state.isDropshipOrder, orderCostTotal.toInt()) {
+        val initial = state.resellerCustomerCollectTotal?.takeIf { it > 0.0 } ?: orderCostTotal
+        mutableStateOf(
+            if (initial % 1.0 == 0.0) initial.toInt().toString()
+            else String.format(Locale.US, "%.2f", initial)
+        )
+    }
+    val parsedCustomerCollect = customerCollectInput.toDoubleOrNull()
+    val collectValidationError = if (isResellingOrder) {
+        ResellerMediaHelper.validateCustomerCollectTotal(orderCostTotal, parsedCustomerCollect)
+    } else null
+    val effectiveCustomerCollect = if (isResellingOrder && collectValidationError == null && parsedCustomerCollect != null) {
+        parsedCustomerCollect
+    } else orderCostTotal
+    val orderResellerMargin = if (isResellingOrder && collectValidationError == null) {
+        ResellerMediaHelper.calculateOrderResellerMargin(orderCostTotal, effectiveCustomerCollect)
+    } else 0.0
+    val payableTotal = if (isResellingOrder) effectiveCustomerCollect else orderCostTotal
 
     if (state.cartItems.isEmpty()) {
         // EMPTY CART STATE WITH SHOPPING RECOMMENDATIONS
@@ -191,6 +219,7 @@ fun CartScreen(
         Column(
             modifier = modifier
                 .fillMaxSize()
+                .imePadding()
                 .testTag("active_cart_screen")
         ) {
             LazyColumn(
@@ -229,7 +258,8 @@ fun CartScreen(
                                         text = if (isFreeDeliveryUnlocked) {
                                             "Free Express Delivery unlocked!"
                                         } else {
-                                            "Add ${formatInr(freeDeliveryGoal - state.cartSubtotal)} more for FREE delivery"
+                                            val remaining = (freeDeliveryGoal - state.cartSubtotal).coerceAtLeast(0.0)
+                                            "Add ${formatInr(remaining)} more for FREE delivery"
                                         },
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
@@ -308,7 +338,7 @@ fun CartScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Shopping Bag (${state.cartItems.sumOf { it.quantity }} items)",
+                                text = "Shopping Bag ($itemCountLabel)",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp
                             )
@@ -319,76 +349,14 @@ fun CartScreen(
                                 color = WooPurple
                             )
                         }
-
-                        if (canResell) {
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        // Dropship Reseller Order Toggle Banner (Shown only to approved resellers)
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (state.isDropshipOrder || state.currentCustomer.isReseller) WooPurple.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                            border = BorderStroke(
-                                1.dp,
-                                if (state.isDropshipOrder || state.currentCustomer.isReseller) WooPurple.copy(alpha = 0.3f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.15f)
-                            ),
-                            modifier = Modifier.fillMaxWidth().testTag("reseller_mode_toggle_banner")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                    Icon(
-                                        imageVector = Icons.Default.Store,
-                                        contentDescription = null,
-                                        tint = if (state.isDropshipOrder || state.currentCustomer.isReseller) WooPurple else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Column {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                text = "Placing order for a customer? (Reseller Order)",
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 12.sp,
-                                                color = if (state.isDropshipOrder || state.currentCustomer.isReseller) WooPurple else MaterialTheme.colorScheme.onSurface
-                                            )
-                                        }
-                                        Text(
-                                            text = if (state.currentCustomer.isReseller)
-                                                "Enter customer address & white-label sender name at checkout"
-                                            else
-                                                "Standard direct-purchase pricing",
-                                            fontSize = 10.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-
-                                Switch(
-                                    checked = state.isDropshipOrder || state.currentCustomer.isReseller,
-                                    onCheckedChange = { enabled ->
-                                        viewModel.toggleResellerMode(enabled)
-                                        viewModel.setDropshipOrder(enabled)
-                                    },
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = Color.White,
-                                        checkedTrackColor = WooPurple
-                                    ),
-                                    modifier = Modifier.testTag("toggle_reseller_mode_switch")
-                                )
-                            }
-                        }
-                        }
                     }
                 }
 
-                // 4. CART ITEMS LIST (With Reseller Selling Price Editing per Item)
+                // 4. CART ITEMS LIST
                 items(state.cartItems, key = { it.id }) { item ->
                     CartItemRow(
                         item = item,
-                        isReseller = canResell && state.currentCustomer.isReseller,
+                        isReseller = false,
                         onIncrement = { viewModel.updateCartQuantity(item.id, 1) },
                         onDecrement = { viewModel.updateCartQuantity(item.id, -1) },
                         onRemove = { viewModel.removeFromCart(item.id) },
@@ -594,6 +562,205 @@ fun CartScreen(
                     }
                 }
 
+                // 6b. MEESHO-STYLE "RESELLING THIS ORDER?" CARD (Approved resellers only)
+                if (canResell) {
+                    item {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isResellingOrder) {
+                                    WooPurple.copy(alpha = 0.06f)
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                }
+                            ),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isResellingOrder) WooPurple.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .testTag("reselling_order_margin_card")
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(
+                                            text = "Reselling this order?",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = if (isResellingOrder) "Add your profit margin to collect from your customer" else "Turn on to add your profit & hide supplier name",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = if (isResellingOrder) "Yes" else "No",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isResellingOrder) WooPurple else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Switch(
+                                            checked = isResellingOrder,
+                                            onCheckedChange = { enabled ->
+                                                viewModel.setDropshipOrder(enabled)
+                                                if (enabled) {
+                                                    val initialText = if (orderCostTotal % 1.0 == 0.0) {
+                                                        orderCostTotal.toInt().toString()
+                                                    } else {
+                                                        String.format(Locale.US, "%.2f", orderCostTotal)
+                                                    }
+                                                    customerCollectInput = initialText
+                                                    viewModel.setResellerCustomerCollectTotal(orderCostTotal)
+                                                }
+                                            },
+                                            colors = SwitchDefaults.colors(
+                                                checkedThumbColor = Color.White,
+                                                checkedTrackColor = WooPurple
+                                            ),
+                                            modifier = Modifier.testTag("reselling_order_toggle")
+                                        )
+                                    }
+                                }
+
+                                AnimatedVisibility(visible = isResellingOrder) {
+                                    Column(modifier = Modifier.padding(top = 12.dp)) {
+                                        OutlinedTextField(
+                                            value = customerCollectInput,
+                                            onValueChange = { raw ->
+                                                if (raw.isEmpty() || raw.matches(Regex("^\\d*(\\.\\d{0,2})?$"))) {
+                                                    customerCollectInput = raw
+                                                    viewModel.setResellerCustomerCollectTotal(raw.toDoubleOrNull())
+                                                }
+                                            },
+                                            label = { Text("Cash to Collect from Customer (₹)") },
+                                            placeholder = { Text(orderCostTotal.toInt().toString()) },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                            singleLine = true,
+                                            isError = collectValidationError != null,
+                                            supportingText = {
+                                                if (collectValidationError != null) {
+                                                    Text(
+                                                        text = collectValidationError,
+                                                        color = MaterialTheme.colorScheme.error,
+                                                        modifier = Modifier.testTag("reseller_collect_error")
+                                                    )
+                                                } else {
+                                                    Text(
+                                                        text = "Order Total (Your Cost): ${formatInr(orderCostTotal)}",
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("reseller_collect_input")
+                                        )
+
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            listOf(100, 200, 300, 500).forEach { chipAmount ->
+                                                val chipTarget = ResellerMediaHelper.applyQuickMarginChip(orderCostTotal, chipAmount)
+                                                val selected = parsedCustomerCollect != null && kotlin.math.abs(parsedCustomerCollect - chipTarget) < 0.01
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = {
+                                                        customerCollectInput = if (chipTarget % 1.0 == 0.0) {
+                                                            chipTarget.toInt().toString()
+                                                        } else {
+                                                            String.format(Locale.US, "%.2f", chipTarget)
+                                                        }
+                                                        viewModel.setResellerCustomerCollectTotal(chipTarget)
+                                                    },
+                                                    label = {
+                                                        Text(
+                                                            text = "+₹$chipAmount",
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            maxLines = 1
+                                                        )
+                                                    },
+                                                    colors = FilterChipDefaults.filterChipColors(
+                                                        selectedContainerColor = WooPurple,
+                                                        selectedLabelColor = Color.White
+                                                    ),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .minimumInteractiveComponentSize()
+                                                        .testTag("cart_margin_chip_$chipAmount")
+                                                )
+                                            }
+                                        }
+
+                                        if (collectValidationError == null) {
+                                            Spacer(modifier = Modifier.height(8.dp))
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = WooSuccessGreen.copy(alpha = 0.14f),
+                                                border = BorderStroke(1.dp, WooSuccessGreen.copy(alpha = 0.3f)),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("reseller_live_margin_row")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = "Your Margin (Profit):",
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color(0xFF166534)
+                                                    )
+                                                    Text(
+                                                        text = formatInr(orderResellerMargin),
+                                                        fontSize = 15.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = WooSuccessGreen
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        OutlinedTextField(
+                                            value = state.dropshipSenderName,
+                                            onValueChange = { viewModel.setDropshipSenderName(it) },
+                                            label = { Text("Sender / Store Name (Optional)") },
+                                            placeholder = { Text("Shown on packing slip instead of supplier") },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("cart_sender_name_input")
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // 7. ORDER SUMMARY CARD
                 item {
                     Spacer(modifier = Modifier.height(14.dp))
@@ -607,39 +774,18 @@ fun CartScreen(
                             .testTag("cart_order_summary_card")
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
-                            Text("Price Details (${state.cartItems.sumOf { it.quantity }} items)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text("Price Details ($itemCountLabel)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                             Spacer(modifier = Modifier.height(12.dp))
 
-                            if (canResell && state.currentCustomer.isReseller) {
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("Original Wholesale Cost", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text(formatInr(state.totalOriginalCost), fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                }
-                                Spacer(modifier = Modifier.height(6.dp))
-
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("Reseller Selling Subtotal", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text(formatInr(state.cartSubtotal), fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                }
-
-                                if (state.totalResellerProfit > 0) {
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text("Your Profit Margin", fontSize = 13.sp, color = Color(0xFF2E7D32), fontWeight = FontWeight.SemiBold)
-                                        Text("+${formatInr(state.totalResellerProfit)}", fontSize = 13.sp, color = Color(0xFF2E7D32), fontWeight = FontWeight.ExtraBold)
-                                    }
-                                }
-                            } else {
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("Subtotal", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text(formatInr(state.cartSubtotal), fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Subtotal", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(formatInr(state.cartSubtotal), fontSize = 13.sp, fontWeight = FontWeight.Medium)
                             }
 
                             if (state.cartDiscount > 0) {
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("Discount / Coupon", fontSize = 13.sp, color = WooSuccessGreen)
+                                    Text("Coupon Discount", fontSize = 13.sp, color = WooSuccessGreen)
                                     Text("-${formatInr(state.cartDiscount)}", fontSize = 13.sp, color = WooSuccessGreen, fontWeight = FontWeight.Bold)
                                 }
                             }
@@ -652,7 +798,7 @@ fun CartScreen(
                                     text = if (state.cartShipping == 0.0) "FREE" else formatInr(state.cartShipping),
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (state.cartShipping == 0.0) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurface
+                                    color = if (state.cartShipping == 0.0) WooSuccessGreen else MaterialTheme.colorScheme.onSurface
                                 )
                             }
 
@@ -668,24 +814,61 @@ fun CartScreen(
                             HorizontalDivider(color = DividerDefaults.color.copy(alpha = 0.4f))
                             Spacer(modifier = Modifier.height(10.dp))
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column {
-                                    Text("Total", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                                    if (canResell && state.currentCustomer.isReseller) {
-                                        Text("(Charged to Customer at Checkout)", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
+                            if (isResellingOrder) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Order Total (Your Cost)", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                    Text(formatInr(orderCostTotal), fontWeight = FontWeight.Bold, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface)
                                 }
-                                Text(formatInr(payableTotal), fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, color = WooPurple)
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Customer Pays / Collect", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                    Text(formatInr(effectiveCustomerCollect), fontWeight = FontWeight.ExtraBold, fontSize = 19.sp, color = WooPurple)
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column {
+                                        Text("Your Profit (Margin)", fontSize = 13.sp, color = WooSuccessGreen, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            text = "Credited after delivery & return window",
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+                                        )
+                                    }
+                                    Text(
+                                        text = "+${formatInr(orderResellerMargin)}",
+                                        fontSize = 15.sp,
+                                        color = WooSuccessGreen,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Total", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                    Text(formatInr(payableTotal), fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, color = WooPurple)
+                                }
                             }
 
+                            Spacer(modifier = Modifier.height(4.dp))
                             Text(
                                 text = if (estimatedTax > 0.0) "Estimated tax included above" else "Inclusive of all taxes & GST",
-                                fontSize = 10.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
                             )
                         }
                     }
@@ -722,36 +905,35 @@ fun CartScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Total Payable", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (canResell && state.currentCustomer.isReseller && state.totalResellerProfit > 0) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(4.dp),
-                                    color = Color(0xFFE8F5E9)
-                                ) {
-                                    Text(
-                                        text = "+${formatInr(state.totalResellerProfit)} profit",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF2E7D32),
-                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                    )
-                                }
-                            }
-                        }
+                        Text(
+                            text = if (isResellingOrder) "Customer Pays" else "Total Payable",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         Text(
                             text = formatInr(payableTotal),
                             fontSize = 20.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = WooPurple
                         )
+                        if (isResellingOrder && collectValidationError == null) {
+                            Text(
+                                text = "Profit: +${formatInr(orderResellerMargin)}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = WooSuccessGreen,
+                                modifier = Modifier.testTag("bottom_bar_profit_subtitle")
+                            )
+                        }
                     }
 
                     Button(
-                        enabled = !state.isPlacingOrder,
+                        enabled = !state.isPlacingOrder && (!isResellingOrder || collectValidationError == null),
                         onClick = {
-                            viewModel.fetchCheckoutQuote(asReseller = canResell && (state.isDropshipOrder || state.currentCustomer.isReseller))
+                            if (isResellingOrder) {
+                                viewModel.setResellerCustomerCollectTotal(effectiveCustomerCollect)
+                            }
+                            viewModel.fetchCheckoutQuote(asReseller = isResellingOrder)
                             viewModel.setCheckoutSheetVisible(true)
                         },
                         shape = RoundedCornerShape(14.dp),
@@ -878,18 +1060,25 @@ private fun CartItemRow(
                         }
 
                         // Stepper: Minus, Count, Plus (with 48dp accessible hit targets)
+                        val atMinQty = item.quantity <= 1
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                color = if (atMinQty) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant,
+                                border = if (atMinQty) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .size(32.dp)
-                                    .clickable(onClick = onDecrement)
+                                    .clickable(onClick = { if (atMinQty) onRemove() else onDecrement() })
                                     .testTag("decrement_cart_qty_${item.id}")
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Default.Remove, contentDescription = "Decrease quantity", modifier = Modifier.size(14.dp))
+                                    Icon(
+                                        imageVector = Icons.Default.Remove,
+                                        contentDescription = if (atMinQty) "Remove item" else "Decrease quantity",
+                                        tint = if (atMinQty) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f) else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(14.dp)
+                                    )
                                 }
                             }
 
@@ -1067,36 +1256,43 @@ private fun CartItemRow(
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             HorizontalDivider(color = DividerDefaults.color.copy(alpha = 0.25f))
-            Spacer(modifier = Modifier.height(4.dp))
 
-            // Action Row: Save to Wishlist + Remove
+            // Action Row: Save to Wishlist + Remove (compact vertical rhythm with 48dp touch targets)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(
-                    onClick = onMoveToWishlist,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    modifier = Modifier.testTag("move_to_wishlist_${item.id}")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onMoveToWishlist)
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                        .testTag("move_to_wishlist_${item.id}")
                 ) {
                     Icon(Icons.Default.FavoriteBorder, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Move to Wishlist", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Move to Wishlist", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Medium)
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(4.dp))
 
-                TextButton(
-                    onClick = onRemove,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    modifier = Modifier.testTag("remove_item_${item.id}")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onRemove)
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                        .testTag("remove_item_${item.id}")
                 ) {
                     Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(14.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Remove", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                    Text("Remove", fontSize = 11.sp, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Medium)
                 }
             }
         }

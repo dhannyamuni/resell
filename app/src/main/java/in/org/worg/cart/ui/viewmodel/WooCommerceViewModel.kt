@@ -1,7 +1,9 @@
 package `in`.org.worg.cart.ui.viewmodel
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import `in`.org.worg.cart.BuildConfig
 import `in`.org.worg.cart.data.model.WooCartItem
 import `in`.org.worg.cart.data.model.WooCategory
 import `in`.org.worg.cart.data.model.WooCoupon
@@ -129,6 +131,7 @@ data class WooCommerceUiState(
     val resellerError: String? = null,
     val isDropshipOrder: Boolean = false,
     val dropshipSenderName: String = "",
+    val resellerCustomerCollectTotal: Double? = null,
     val serverCheckoutQuote: ResellerCheckoutQuote? = null,
     val isQuotingCheckout: Boolean = false,
     val isSubmittingResellerApp: Boolean = false
@@ -185,6 +188,7 @@ class WooCommerceViewModel(
             repository.fetchCurrentAuthUser()
                 .onSuccess { dto ->
                     val mapped = dto.toWooCustomer()
+                    logActiveUserRolesDebug("restoreSession", mapped)
                     _uiState.update {
                         it.copy(
                             isAuthBusy = false,
@@ -221,6 +225,7 @@ class WooCommerceViewModel(
             repository.linkCurrentFirebaseUser()
                 .onSuccess { dto ->
                     val customer = dto.toWooCustomer()
+                    logActiveUserRolesDebug("authExchange", customer)
                     _uiState.update {
                         it.copy(
                             isAuthBusy = false,
@@ -526,7 +531,12 @@ class WooCommerceViewModel(
     }
 
     fun setDropshipOrder(enabled: Boolean) {
-        _uiState.update { it.copy(isDropshipOrder = enabled) }
+        _uiState.update {
+            it.copy(
+                isDropshipOrder = enabled,
+                resellerCustomerCollectTotal = if (enabled) it.resellerCustomerCollectTotal else null
+            )
+        }
         if (_uiState.value.cartItems.isNotEmpty()) {
             fetchCheckoutQuote(asReseller = enabled)
         }
@@ -534,6 +544,10 @@ class WooCommerceViewModel(
 
     fun setDropshipSenderName(name: String) {
         _uiState.update { it.copy(dropshipSenderName = name) }
+    }
+
+    fun setResellerCustomerCollectTotal(amount: Double?) {
+        _uiState.update { it.copy(resellerCustomerCollectTotal = amount) }
     }
 
     fun fetchCheckoutQuote(asReseller: Boolean = _uiState.value.isDropshipOrder) {
@@ -801,8 +815,10 @@ class WooCommerceViewModel(
         _uiState.update { state ->
             val updatedCustomer = state.currentCustomer.copy(
                 role = newRole.lowercase(),
+                roles = listOf(newRole.lowercase()),
                 isResellerMode = newRole.equals("reseller", ignoreCase = true) || newRole.equals("administrator", ignoreCase = true)
             )
+            logActiveUserRolesDebug("switchUserRole", updatedCustomer)
             state.copy(
                 currentCustomer = updatedCustomer,
                 statusMessage = "Switched active account role to ${newRole.uppercase()}"
@@ -1631,7 +1647,17 @@ class WooCommerceViewModel(
 
     fun updateStoreConfig(config: WooStoreConfig) {
         repository.updateStoreConfig(config)
-        _uiState.update { it.copy(storeConfig = config, showStoreSettingsDialog = false) }
+        _uiState.update { state ->
+            val totals = calculateTotals(state.cartItems, state.appliedCoupon, config)
+            state.copy(
+                storeConfig = config,
+                showStoreSettingsDialog = false,
+                cartSubtotal = totals.subtotal,
+                cartShipping = totals.shipping,
+                cartDiscount = totals.discount,
+                cartTotal = totals.total
+            )
+        }
         loadStoreData()
     }
 
@@ -1698,7 +1724,15 @@ class WooCommerceViewModel(
         val idempotencyKey = UUID.randomUUID().toString()
         val snapshotItems = _uiState.value.cartItems
         val snapshotCoupon = _uiState.value.appliedCoupon?.code
-        val snapshotMargin = if (isDropship) _uiState.value.totalResellerProfit else 0.0
+        val orderCost = _uiState.value.cartTotal
+        val collectTotal = _uiState.value.resellerCustomerCollectTotal
+        val snapshotMargin = if (isDropship) {
+            if (collectTotal != null && collectTotal >= orderCost) {
+                (collectTotal - orderCost).coerceAtLeast(0.0)
+            } else {
+                _uiState.value.totalResellerProfit
+            }
+        } else 0.0
         val paymentCode = when {
             paymentMethod.contains("COD", ignoreCase = true) || paymentMethod.contains("Cash", ignoreCase = true) -> "cod"
             paymentMethod.contains("PhonePe", ignoreCase = true) -> "phonepe"
@@ -1718,7 +1752,13 @@ class WooCommerceViewModel(
                 asReseller = isDropship,
                 senderName = senderName
             )
+            val snapshotCustomerTotal = if (isDropship && collectTotal != null && collectTotal >= orderCost) {
+                collectTotal
+            } else {
+                orderCost
+            }
             val localOrder = placeOrder(shipping, paymentMethod).copy(
+                total = snapshotCustomerTotal,
                 resellerMargin = if (isDropship && snapshotMargin > 0) snapshotMargin else null,
                 isResellerOrder = isDropship,
                 senderName = senderName
@@ -1743,6 +1783,7 @@ class WooCommerceViewModel(
                     lastPlacedOrder = finalOrder,
                     orders = updatedOrders,
                     resellerOrders = updatedResellerOrders,
+                    resellerCustomerCollectTotal = null,
                     serverCheckoutQuote = null
                 )
             }
@@ -1765,7 +1806,22 @@ class WooCommerceViewModel(
         _uiState.update { it.copy(statusMessage = null) }
     }
 
-    private fun calculateTotals(items: List<WooCartItem>, coupon: WooCoupon?): CartTotalsResult {
+    private fun logActiveUserRolesDebug(source: String, customer: WooCustomer) {
+        if (BuildConfig.DEBUG) {
+            runCatching {
+                Log.d(
+                    "WorgCartRoles",
+                    "source=$source roles=${customer.allRolesNormalized.toList().sorted()} hasResellerCapability=${customer.hasResellerCapability}"
+                )
+            }
+        }
+    }
+
+    private fun calculateTotals(
+        items: List<WooCartItem>,
+        coupon: WooCoupon?,
+        storeConfig: WooStoreConfig = _uiState.value.storeConfig
+    ): CartTotalsResult {
         // Subtotal charged at checkout is based on effective selling price × quantity
         val subtotal = items.sumOf { it.itemTotal }
         val originalCost = items.sumOf { it.originalCost }
@@ -1773,7 +1829,11 @@ class WooCommerceViewModel(
 
         if (subtotal == 0.0) return CartTotalsResult(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
-        val shipping = if (coupon?.code == "FREESHIP" || subtotal >= 999.0) 0.0 else 70.0
+        val shipping = if (coupon?.code == "FREESHIP" || subtotal >= storeConfig.freeShippingThreshold) {
+            0.0
+        } else {
+            storeConfig.standardShippingFee
+        }
         var discount = 0.0
 
         if (coupon != null) {

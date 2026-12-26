@@ -321,7 +321,9 @@ class WooCommerceRepository(
                 minAppVersion = pub.minAppVersion,
                 codEnabled = pub.codEnabled,
                 maintenanceMode = pub.maintenanceMode,
-                announcementBanner = pub.announcementBanner
+                announcementBanner = pub.announcementBanner,
+                freeShippingThreshold = pub.freeShippingThreshold?.takeIf { it > 0.0 } ?: currentConfig.freeShippingThreshold,
+                standardShippingFee = pub.standardShippingFee?.takeIf { it >= 0.0 } ?: currentConfig.standardShippingFee
             )
             Result.success(currentConfig)
         } catch (_: Exception) {
@@ -902,7 +904,7 @@ class WooCommerceRepository(
             }
         }
         val subtotal = items.sumOf { it.itemTotal }
-        val shipping = if (subtotal >= currentConfig.freeShippingThreshold || items.isEmpty()) 0.0 else 49.0
+        val shipping = if (subtotal >= currentConfig.freeShippingThreshold || items.isEmpty()) 0.0 else currentConfig.standardShippingFee
         val margin = if (asReseller) (subtotal - resellerCost).coerceAtLeast(0.0) else null
         Result.success(
             ResellerCheckoutQuote(

@@ -25,6 +25,8 @@ fun interface TokenRefresher {
 
 /**
  * Single-flight OkHttp [Authenticator] for handling HTTP 401 responses.
+ * Production code uses [in.org.worg.cart.data.auth.WorgCartTokenAuthenticator];
+ * this class is retained for compatibility with legacy unit tests and helpers.
  *
  * Guarantees:
  * - Never attempts to refresh on `/auth/` endpoints (prevents recursion on bad credentials).

@@ -52,7 +52,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import `in`.org.worg.cart.data.model.WooProduct
+import androidx.compose.material.icons.filled.Share
 import `in`.org.worg.cart.ui.theme.WooPurple
+import `in`.org.worg.cart.ui.theme.WooSharePurple
 import `in`.org.worg.cart.util.ResellerMediaHelper
 
 data class SpecificationTableRow(
@@ -65,7 +67,8 @@ fun ProductDescriptionTable(
     product: WooProduct,
     modifier: Modifier = Modifier,
     collapsible: Boolean = false,
-    initiallyExpanded: Boolean = true
+    initiallyExpanded: Boolean = true,
+    onShareClick: (() -> Unit)? = null
 ) {
     var expanded by remember(product.id) { mutableStateOf(!collapsible || initiallyExpanded) }
     var selectedTabIndex by remember { mutableIntStateOf(0) }
@@ -183,7 +186,8 @@ fun ProductDescriptionTable(
                     subtitle = "Detailed technical particulars & material attributes",
                     rows = specsList,
                     attributeHeader = "Product Attribute",
-                    detailsHeader = "Specification Particulars"
+                    detailsHeader = "Specification Particulars",
+                    onShareClick = onShareClick
                 )
             }
             1 -> {
@@ -193,7 +197,8 @@ fun ProductDescriptionTable(
                     subtitle = "Complies with Consumer Protection (E-Commerce) Rules",
                     rows = sellerComplianceList,
                     attributeHeader = "Regulatory Field",
-                    detailsHeader = "Disclosed Information"
+                    detailsHeader = "Disclosed Information",
+                    onShareClick = onShareClick
                 )
             }
             2 -> {
@@ -213,6 +218,7 @@ fun ProductStructuredTable(
     rows: List<SpecificationTableRow>,
     attributeHeader: String = "Attribute",
     detailsHeader: String = "Specification",
+    onShareClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -235,21 +241,43 @@ fun ProductStructuredTable(
                 )
             }
 
-            TextButton(
-                onClick = {
-                    val tableText = buildString {
-                        appendLine("📋 $title")
-                        appendLine("━━━━━━━━━━━━━━━━━━━━")
-                        rows.forEach { r -> appendLine("• ${r.attribute}: ${r.value}") }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    onClick = {
+                        val tableText = buildString {
+                            appendLine("📋 $title")
+                            appendLine("━━━━━━━━━━━━━━━━━━━━")
+                            rows.forEach { r -> appendLine("• ${r.attribute}: ${r.value}") }
+                        }
+                        ResellerMediaHelper.copyToClipboard(context, tableText, "Table specifications copied to clipboard!")
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.testTag("copy_table_specs_button")
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, tint = WooPurple, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Copy Specs", fontSize = 11.sp, color = WooPurple, fontWeight = FontWeight.Bold)
+                }
+
+                if (onShareClick != null) {
+                    Surface(
+                        color = WooSharePurple.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        androidx.compose.material3.IconButton(
+                            onClick = onShareClick,
+                            modifier = Modifier.testTag("specs_share_product_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Share,
+                                contentDescription = "Share product",
+                                tint = WooSharePurple,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
-                    ResellerMediaHelper.copyToClipboard(context, tableText, "Table specifications copied to clipboard!")
-                },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                modifier = Modifier.testTag("copy_table_specs_button")
-            ) {
-                Icon(Icons.Default.ContentCopy, contentDescription = null, tint = WooPurple, modifier = Modifier.size(14.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Copy Specs", fontSize = 11.sp, color = WooPurple, fontWeight = FontWeight.Bold)
+                }
             }
         }
 

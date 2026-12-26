@@ -56,21 +56,12 @@ class AuthInterceptor(
         private const val USER_AGENT = "WorgCart-Android/1.0"
 
         /**
-         * Creates an [HttpLoggingInterceptor] that is completely disabled in release builds
-         * and uses BASIC (never BODY) in debug builds with sensitive headers redacted.
+         * Delegates to [in.org.worg.cart.data.auth.WorgCartAuthInterceptor.createSafeLoggingInterceptor]
+         * so logging redaction and debug/release gating live in one single source of truth
+         * (`BASIC` in debug, `NONE` in release).
          */
         fun createSafeLoggingInterceptor(isDebug: Boolean): HttpLoggingInterceptor {
-            return HttpLoggingInterceptor().apply {
-                redactHeader(HEADER_AUTHORIZATION)
-                redactHeader(HEADER_APP_CHECK)
-                redactHeader("Cookie")
-                redactHeader("Set-Cookie")
-                level = if (isDebug) {
-                    HttpLoggingInterceptor.Level.BASIC
-                } else {
-                    HttpLoggingInterceptor.Level.NONE
-                }
-            }
+            return `in`.org.worg.cart.data.auth.WorgCartAuthInterceptor.createSafeLoggingInterceptor(isDebug)
         }
     }
 }
